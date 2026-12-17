@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { apiRequest } from './api.js'
 import './App.css'
 
 const modules = [
@@ -17,35 +18,6 @@ const modules = [
   ['Investment', 'Cost calculator', '₹'],
   ['Profit AI', 'Revenue forecast', '📊'],
 ]
-
-const crops = {
-  Rice: { season: 'Kharif', profit: 128, market: '₹2,650/q', risk: 'Low' },
-  Wheat: { season: 'Rabi', profit: 96, market: '₹2,425/q', risk: 'Low' },
-  Cotton: { season: 'Kharif', profit: 142, market: '₹7,120/q', risk: 'Medium' },
-  Maize: { season: 'Kharif', profit: 88, market: '₹2,210/q', risk: 'Low' },
-  Soybean: { season: 'Kharif', profit: 108, market: '₹4,850/q', risk: 'Medium' },
-}
-
-const investmentStages = [
-  ['Land preparation', 'Ploughing, leveling and field preparation'],
-  ['Seeds', 'Quality seed purchase'],
-  ['Sowing', 'Seed sowing and initial labor'],
-  ['Irrigation', 'Pump operation, canals and water management'],
-  ['Fertilizer', 'Basal and split fertilizer application'],
-  ['Crop protection', 'Pesticides, fungicides and spraying'],
-  ['Weeding', 'Manual or mechanical weed control'],
-  ['Harvesting', 'Cutting, collection and initial handling'],
-  ['Transport', 'Transport to the mandi or local market'],
-  ['Post-harvest', 'Storage, drying and packaging'],
-]
-
-const cropInvestmentBase = {
-  Cotton: [4200, 3600, 2200, 4800, 5200, 4500, 3800, 6500, 3000, 2200],
-  Rice: [4800, 2800, 1800, 6200, 4600, 3900, 4200, 5800, 3200, 2800],
-  Wheat: [4000, 3000, 1800, 4200, 4800, 3200, 3600, 5200, 2800, 2400],
-  Maize: [3800, 2600, 1700, 3900, 4300, 3600, 3200, 4800, 2600, 2100],
-  Soybean: [3900, 3300, 1900, 4100, 4400, 3800, 3500, 5000, 2700, 2200],
-}
 
 async function analyzeLeafImage(dataUrl) {
   return new Promise((resolve) => {
@@ -180,21 +152,58 @@ function App() {
     season: 'Kharif',
   })
   const [results, setResults] = useState(null)
+  const [advisorError, setAdvisorError] = useState('')
+  const [advisorNotice, setAdvisorNotice] = useState('')
+  const [advisorLoading, setAdvisorLoading] = useState(false)
   const [moduleValues, setModuleValues] = useState({})
   const [moduleResult, setModuleResult] = useState(null)
+  const [moduleError, setModuleError] = useState('')
   const [scanImage, setScanImage] = useState('')
   const [scanStatus, setScanStatus] = useState('')
   const [investmentPlan, setInvestmentPlan] = useState([])
+  const [investmentPlanId, setInvestmentPlanId] = useState(null)
+  const [investmentSaveState, setInvestmentSaveState] = useState('')
+  const [savedInvestmentPlans, setSavedInvestmentPlans] = useState([])
   const [cameraState, setCameraState] = useState('idle')
   const [cameraError, setCameraError] = useState('')
   const [location, setLocation] = useState(null)
   const [weatherInfo, setWeatherInfo] = useState(null)
+  const [apiStatus, setApiStatus] = useState('Checking')
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
   const streamRef = useRef(null)
   const weather = useMemo(() => ({ temp: '28°C', rain: '72%', humidity: '68%' }), [])
 
   const update = (event) => setForm({ ...form, [event.target.name]: event.target.value })
+
+  useEffect(() => {
+    let activeRequest = true
+    apiRequest('/api/health')
+      .then(() => {
+        if (activeRequest) setApiStatus('Connected')
+      })
+      .catch(() => {
+        if (activeRequest) setApiStatus('Offline')
+      })
+    return () => {
+      activeRequest = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (active !== 'Investment') return
+    let activeRequest = true
+    apiRequest('/api/investment-plans')
+      .then(({ plans }) => {
+        if (activeRequest) setSavedInvestmentPlans(plans)
+      })
+      .catch((error) => {
+        if (activeRequest) setModuleError(`Saved plans could not be loaded: ${error.message}`)
+      })
+    return () => {
+      activeRequest = false
+    }
+  }, [active])
 
   const stopCamera = () => {
     streamRef.current?.getTracks().forEach((track) => track.stop())
@@ -242,9 +251,11 @@ function App() {
       setLocation({ ...coords, label })
       setWeatherInfo({ status: 'Locating weather...' })
       try {
-        const response = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${coords.latitude}&longitude=${coords.longitude}&current=temperature_2m,relative_humidity_2m,precipitation&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto`)
-        if (!response.ok) throw new Error('Weather unavailable')
-        const data = await response.json()
+        const query = new URLSearchParams({
+          latitude: String(coords.latitude),
+          longitude: String(coords.longitude),
+        })
+        const data = await apiRequest(`/api/weather?${query}`)
         setWeatherInfo({
           status: 'Live',
           temperature: Math.round(data.current.temperature_2m),
@@ -265,7 +276,7 @@ function App() {
           ],
         })
       } catch {
-        setWeatherInfo({ status: 'Demo' })
+        setWeatherInfo({ status: 'Fallback' })
         setModuleResult({
           title: `${label} weather`,
           score: '28°C',
@@ -292,49 +303,68 @@ function App() {
     streamRef.current?.getTracks().forEach((track) => track.stop())
   }, [])
 
-  const analyze = (event) => {
+  const analyze = async (event) => {
     event.preventDefault()
-    const ph = Number(form.ph)
-    const budget = Number(form.budget)
-    let ranked = [
-      ['Cotton', 94, 'Strong market demand and suitable season'],
-      ['Soybean', 88, 'Good fit for black soil and available water'],
-      ['Rice', 82, 'Reliable yield with a moderate initial investment'],
-    ]
-
-    if (form.season === 'Rabi') {
-      ranked = [
-        ['Wheat', 93, 'Excellent seasonal match and established market'],
-        ['Soybean', 78, 'Possible, but Rabi suitability is moderate'],
-        ['Maize', 74, 'Good return with flexible sowing window'],
-      ]
-    } else if (form.soil === 'Sandy Soil') {
-      ranked = [
-        ['Maize', 86, 'Performs well in sandy, free-draining soil'],
-        ['Cotton', 84, 'Tolerates sandy soils with irrigation support'],
-        ['Soybean', 76, 'Moderate suitability with nutrient management'],
-      ]
+    setAdvisorLoading(true)
+    setAdvisorError('')
+    setAdvisorNotice('')
+    setResults(null)
+    try {
+      const response = await apiRequest('/api/recommendations/crops', {
+        method: 'POST',
+        body: JSON.stringify({ ...form, ph: Number(form.ph), budget: Number(form.budget) }),
+      })
+      setResults(response.recommendations)
+      setAdvisorNotice(response.disclaimer)
+    } catch (error) {
+      setAdvisorError(`Could not get crop recommendations: ${error.message}`)
+    } finally {
+      setAdvisorLoading(false)
     }
-    if (ph < 5.5 || ph > 8) ranked = ranked.map((item, i) => [item[0], Math.max(55, item[1] - 8 - i), item[2] + '; soil pH needs correction'])
-    if (budget < 40000) ranked = ranked.map((item) => [item[0], item[1] - 4, item[2] + '; keep input costs under ₹40,000'])
-
-    setResults(ranked.map(([name, score, reason]) => ({ name, score, reason, ...crops[name] })))
   }
 
   const updateModule = (event) => {
-    if (event.target.type === 'file' && event.target.files?.[0]) {
-      const reader = new FileReader()
-      reader.onload = () => {
-        setScanImage(reader.result)
-        setScanStatus('')
-      }
-      reader.readAsDataURL(event.target.files[0])
-    }
+    setModuleError('')
     setModuleValues({ ...moduleValues, [event.target.name]: event.target.value })
+  }
+
+  const saveInvestmentPlan = async () => {
+    if (!investmentPlanId) return
+    setInvestmentSaveState('Saving...')
+    try {
+      const saved = await apiRequest(`/api/investment-plans/${investmentPlanId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          stages: investmentPlan.map(({ stage, amount }) => ({ stage, amount: Number(amount) })),
+        }),
+      })
+      setInvestmentPlan(saved.stages)
+      setSavedInvestmentPlans((plans) => plans.map((plan) => plan.id === saved.id ? { ...plan, ...saved } : plan))
+      setInvestmentSaveState('Saved to this device')
+    } catch (error) {
+      setInvestmentSaveState(`Could not save changes: ${error.message}`)
+    }
+  }
+
+  const loadInvestmentPlan = (plan) => {
+    setInvestmentPlanId(plan.id)
+    setInvestmentPlan(plan.stages)
+    setModuleValues({
+      ...moduleValues,
+      Crop: plan.crop,
+      'Field size (acre)': String(plan.acres),
+    })
+    setInvestmentSaveState('Saved')
+    setModuleResult({
+      title: `${plan.crop} investment estimate`,
+      score: `₹${plan.total.toLocaleString('en-IN')} total`,
+      items: [`${plan.stages.length} cost stages`, `Field size: ${plan.acres} acre${plan.acres === 1 ? '' : 's'}`, 'Edit amounts and save when ready.'],
+    })
   }
 
   const runModule = async (event) => {
     event.preventDefault()
+    setModuleError('')
     const name = active
     const value = (key) => moduleValues[key] || ''
 
@@ -354,8 +384,8 @@ function App() {
           const longitude = position.coords.longitude
           setLocation({ latitude, longitude, label: 'Your current location' })
           try {
-            const response = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,relative_humidity_2m,precipitation&daily=precipitation_probability_max&timezone=auto`)
-            const data = await response.json()
+            const query = new URLSearchParams({ latitude: String(latitude), longitude: String(longitude) })
+            const data = await apiRequest(`/api/weather?${query}`)
             setModuleResult({
               title: 'Current location weather',
               score: `${Math.round(data.current.temperature_2m)}°C`,
@@ -384,102 +414,103 @@ function App() {
       return
     }
 
-    if (name === 'Crop Scan') {
+    if (name === 'Crop Scan' || name === 'Fertilizer') {
       if (!scanImage) {
         setModuleResult({
-          title: 'Crop image required',
+          title: 'Camera scan required',
           score: 'Waiting',
-          items: ['Upload a clear photo of one leaf or plant', 'Use good daylight and avoid a blurry image'],
+          items: ['Start the camera and capture a clear leaf or soil image', 'Use good daylight and keep the plant in focus'],
         })
         return
       }
 
-      if (name === 'Fertilizer') {
-        if (!scanImage) {
-          setModuleResult({
-            title: 'Crop scan required',
-            score: 'Waiting',
-            items: ['Start the camera', 'Scan a clear view of leaves or soil', 'Capture the image before finding fertilizer'],
-          })
-          return
-        }
-        setScanStatus('Analyzing')
-        const status = await analyzeLeafImage(scanImage)
-        setScanStatus(status)
-        const cropName = value('Crop')?.trim() || 'Crop'
-        const acres = Number(value('Field size (acre)')) || 1
-        const fertilizerName = status === 'damaged'
-          ? 'Neem-based foliar + 19-19-19 NPK'
-          : '19-19-19 NPK + Organic compost'
-        const estimatedPrice = status === 'damaged' ? 920 : 780
-        const locationLabel = location?.label || 'your area'
-        const mapsQuery = encodeURIComponent(`agriculture fertilizer shop near ${locationLabel}`)
-        setModuleResult({
-          title: `Best fertilizer for ${cropName}`,
-          score: status === 'damaged' ? 'Recovery plan' : 'Health boost plan',
-          items: [
-            `Trusted choice: ${fertilizerName}`,
-            `Estimated cost: ₹${estimatedPrice.toLocaleString('en-IN')} for ${acres} acre${acres === 1 ? '' : 's'}`,
-            'Application: follow the label and use the lower crop-stage dose',
-            `Near ${locationLabel}: Krishi Seva Kendra, Kisan Agro Center`,
-            `View nearby shops: https://www.google.com/maps/search/?api=1&query=${mapsQuery}`,
-          ],
-        })
-        if (!location && navigator.geolocation) {
-          navigator.geolocation.getCurrentPosition(
-            (position) => setLocation({ latitude: position.coords.latitude, longitude: position.coords.longitude, label: 'your current location' }),
-            () => setLocation({ latitude: 19.9975, longitude: 73.7898, label: 'Nashik, Maharashtra' }),
-            { enableHighAccuracy: true, timeout: 8000 }
-          )
-        }
-        return
-      }
       setScanStatus('Analyzing')
       const status = await analyzeLeafImage(scanImage)
       setScanStatus(status)
-      const cropName = value('Crop name')?.trim() || 'Crop'
-      if (status === 'damaged') {
-        setModuleResult({
-          title: `${cropName} leaf damage detected`,
-          score: 'AI analysis',
+      const cropName = (value(name === 'Crop Scan' ? 'Crop name' : 'Crop') || 'Crop').trim()
+      let result
+      if (name === 'Crop Scan' && status === 'damaged') {
+        result = {
+          title: `${cropName} may show leaf stress`,
+          score: 'Prototype screening',
           items: [
-            'Likely problem: fungal leaf spot or nutrient stress',
-            'Medicine: neem oil 3 ml/liter or copper fungicide as directed',
-            'Fertilizer: balanced NPK 19-19-19 at 5 g/liter for recovery',
-            'Remove badly damaged leaves and avoid overhead watering',
-            'Repeat the scan after 5-7 days',
+            'Possible discoloration or damage detected; this is not a disease diagnosis.',
+            'Check both sides of several leaves and compare with unaffected plants.',
+            'Remove severely damaged leaves and avoid overwatering.',
+            'Ask a local agriculture extension officer before using crop medicines.',
+            'Use any product only when its label lists your crop and follow label directions.',
           ],
-        })
+        }
+      } else if (name === 'Crop Scan') {
+        result = {
+          title: `${cropName} looks healthy`,
+          score: 'Prototype screening',
+          items: [
+            'No obvious discoloration pattern detected in this scan.',
+            'Keep a consistent irrigation schedule and avoid waterlogging.',
+            'Maintain soil health with a soil-test-based nutrient plan.',
+            'Check plants weekly; this camera check cannot rule out disease.',
+          ],
+        }
       } else {
-        setModuleResult({
-          title: `${cropName} appears healthy`,
-          score: 'AI analysis',
+        const acres = Math.max(0.1, Number(value('Field size (acre)')) || 1)
+        const estimatedPrice = status === 'damaged' ? 920 : 780
+        const locationLabel = location?.label || 'your current area'
+        const mapsQuery = encodeURIComponent(`agriculture fertilizer shop near ${locationLabel}`)
+        result = {
+          title: `Sample fertilizer plan for ${cropName}`,
+          score: status === 'damaged' ? 'Review crop stress first' : 'Health support',
           items: [
-            'No major spot, yellowing or damage pattern detected',
-            'Leaf color and coverage are in a healthy range',
-            'Continue the current irrigation and fertilizer schedule',
-            'Scan every 7 days for early disease detection',
+            `Example product: ${status === 'damaged' ? 'balanced NPK fertilizer' : 'soil-test-based NPK + organic matter'}`,
+            `Example price: ₹${Math.round(estimatedPrice * acres).toLocaleString('en-IN')} for ${acres} acre${acres === 1 ? '' : 's'}; confirm local prices`,
+            'Confirm crop, growth stage and soil test before buying or applying.',
+            'Suggestions and prices are examples, not verified product endorsements or live inventory.',
           ],
+          link: {
+            href: `https://www.google.com/maps/search/?api=1&query=${mapsQuery}`,
+            label: 'Search nearby fertilizer shops on Maps',
+          },
+        }
+      }
+      setModuleResult(result)
+      try {
+        await apiRequest('/api/records', {
+          method: 'POST',
+          body: JSON.stringify({
+            type: 'crop-scan',
+            payload: { crop: cropName, status, module: name, result },
+          }),
         })
+      } catch (error) {
+        setModuleError(`Scan result could not be saved: ${error.message}`)
       }
       return
     }
 
     if (name === 'Investment') {
       const cropName = value('Crop') || 'Cotton'
-      const acres = Math.max(1, Number(value('Field size (acre)')) || 1)
-      const base = cropInvestmentBase[cropName] || cropInvestmentBase.Cotton
-      const plan = investmentStages.map(([stage, description], index) => ({
-        stage,
-        description,
-        amount: base[index] * acres,
-      }))
-      setInvestmentPlan(plan)
-      setModuleResult({
-        title: `${cropName} investment plan`,
-        score: `${acres} acre${acres === 1 ? '' : 's'}`,
-        items: plan.map((item) => `${item.stage}: ₹${item.amount.toLocaleString('en-IN')}`),
-      })
+      const acres = Number(value('Field size (acre)')) || 1
+      try {
+        const plan = await apiRequest('/api/investment-plans', {
+          method: 'POST',
+          body: JSON.stringify({ crop: cropName, acres }),
+        })
+        setInvestmentPlanId(plan.id)
+        setInvestmentPlan(plan.stages)
+        setInvestmentSaveState('Saved')
+        setSavedInvestmentPlans((plans) => [plan, ...plans.filter((saved) => saved.id !== plan.id)].slice(0, 25))
+        setModuleResult({
+          title: `${cropName} investment estimate`,
+          score: `₹${plan.total.toLocaleString('en-IN')} total`,
+          items: [
+            `${plan.stages.length} cost stages from land preparation through post-harvest`,
+            `Field size: ${plan.acres} acre${plan.acres === 1 ? '' : 's'}`,
+            'These are sample estimates; adjust them to local costs.',
+          ],
+        })
+      } catch (error) {
+        setModuleError(`Could not create investment plan: ${error.message}`)
+      }
       return
     }
 
@@ -551,11 +582,23 @@ function App() {
       },
     }
 
-    setModuleResult(demos[name] || {
+    const result = demos[name] || {
       title: 'Module ready',
       score: 'Demo result',
       items: ['The information was recorded', 'Connect a live API for real-time data', 'This flow is ready for the final integration'],
-    })
+    }
+    setModuleResult(result)
+    try {
+      await apiRequest('/api/records', {
+        method: 'POST',
+        body: JSON.stringify({
+          type: name === 'Daily Health' ? 'daily-health' : name === 'Smart Alerts' ? 'alert' : 'module-result',
+          payload: { module: name, inputs: moduleValues, result },
+        }),
+      })
+    } catch (error) {
+      setModuleError(`Result could not be saved: ${error.message}`)
+    }
   }
 
   return (
@@ -574,10 +617,13 @@ function App() {
                 stopCamera()
                 setActive(name)
                 setModuleResult(null)
+                setModuleError('')
                 setModuleValues({})
                 setScanImage('')
                 setScanStatus('')
                 setInvestmentPlan([])
+                setInvestmentPlanId(null)
+                setInvestmentSaveState('')
               }}
             >
               <span className="nav-icon">{icon}</span>
@@ -599,6 +645,7 @@ function App() {
             <h1>{active === 'Crop Advisor' ? 'Crop Selection Advisor' : active}</h1>
           </div>
           <div className="weather-strip">
+            <span className={apiStatus === 'Connected' ? 'api-badge connected' : 'api-badge'}>API <strong>{apiStatus}</strong></span>
             <span>☀️ <strong>{weatherInfo?.temperature ? `${weatherInfo.temperature}°C` : weather.temp}</strong></span>
             <span>🌧️ <strong>{weatherInfo?.rainChance ? `${weatherInfo.rainChance}%` : weather.rain}</strong></span>
             <span>💧 <strong>{weatherInfo?.humidity ? `${weatherInfo.humidity}%` : weather.humidity}</strong></span>
@@ -642,8 +689,11 @@ function App() {
                     <option>Kharif</option><option>Rabi</option><option>Zaid</option>
                   </select>
                 </label>
-                <button className="analyze-button" type="submit"><span>✦</span> Analyze & Recommend Crops</button>
+                <button className="analyze-button" type="submit" disabled={advisorLoading}>
+                  <span>✦</span> {advisorLoading ? 'Analyzing...' : 'Analyze & Recommend Crops'}
+                </button>
               </form>
+              {advisorError && <p className="form-error" role="alert">{advisorError}</p>}
             </section>
 
             <aside className="insights">
@@ -652,6 +702,7 @@ function App() {
                   <div className="results-heading">
                     <span>TOP RECOMMENDATIONS</span><strong>{results.length} crops</strong>
                   </div>
+                  {advisorNotice && <p className="prototype-notice">{advisorNotice}</p>}
                   {results.map((crop, index) => (
                     <article className={index === 0 ? 'crop-result featured' : 'crop-result'} key={crop.name}>
                       <div className="rank">{index + 1}</div>
@@ -696,12 +747,27 @@ function App() {
                   <p>{moduleCopy[active]?.description || 'Enter details to use this KRISHI MIND module.'}</p>
                 </div>
               </div>
+              {active === 'Investment' && savedInvestmentPlans.length > 0 && (
+                <div className="saved-plans">
+                  <strong>Saved plans on this device</strong>
+                  {savedInvestmentPlans.map((plan) => (
+                    <div className="saved-plan-row" key={plan.id}>
+                      <span>{plan.crop} · {plan.acres} acre · ₹{plan.total.toLocaleString('en-IN')}</span>
+                      <button type="button" onClick={() => loadInvestmentPlan(plan)}>Open</button>
+                    </div>
+                  ))}
+                </div>
+              )}
               <form onSubmit={runModule}>
                 {(moduleCopy[active]?.fields || [['Information', 'text']]).map(([labelText, type]) => (
                   <label key={labelText}>
                     {labelText}
                     {type === 'select' ? (
-                      <select name={labelText} value={moduleValues[labelText] || ''} onChange={updateModule}>
+                      <select
+                        name={labelText}
+                        value={moduleValues[labelText] || (active === 'Investment' && labelText === 'Crop' ? 'Cotton' : '')}
+                        onChange={updateModule}
+                      >
                         {labelText === 'Alert type' ? (
                           <><option>Irrigation reminder</option><option>Spraying reminder</option><option>Sowing reminder</option><option>Market alert</option></>
                         ) : labelText === 'Crop stage' ? (
@@ -722,6 +788,8 @@ function App() {
                       <input
                         name={labelText}
                         type={type}
+                        min={labelText === 'Field size (acre)' ? '0.1' : type === 'number' ? '0' : undefined}
+                        step={labelText === 'Field size (acre)' ? '0.1' : type === 'number' ? '1' : undefined}
                         accept={type === 'file' ? 'image/*' : undefined}
                         value={type === 'file' ? undefined : (moduleValues[labelText] || '')}
                         onChange={updateModule}
@@ -778,13 +846,14 @@ function App() {
                     <img src={scanImage} alt="Uploaded crop leaf preview" />
                     <div>
                       <strong>Image ready</strong>
-                      <span>{scanStatus === 'damaged' ? 'Possible damage detected' : scanStatus === 'healthy' ? 'Healthy appearance detected' : 'Ready for AI analysis'}</span>
+                      <span>{scanStatus === 'damaged' ? 'Possible damage detected' : scanStatus === 'healthy' ? 'Healthy appearance detected' : 'Ready for prototype screening'}</span>
                     </div>
                   </div>
                 )}
                 <button className="analyze-button" type="submit">
                   <span>✦</span> {moduleCopy[active]?.action || 'Run Module'}
                 </button>
+                {moduleError && <p className="form-error" role="alert">{moduleError}</p>}
                 {active === 'Investment' && investmentPlan.length > 0 && (
                   <div className="investment-table">
                     <div className="investment-table-head">
@@ -809,10 +878,11 @@ function App() {
                                 stageIndex === index ? { ...stage, amount } : stage
                               )
                               setInvestmentPlan(updated)
+                              setInvestmentSaveState('Unsaved changes')
                               setModuleResult({
-                                title: `${moduleValues.Crop || 'Cotton'} investment plan`,
-                                score: `${moduleValues['Field size (acre)'] || 1} acre${Number(moduleValues['Field size (acre)'] || 1) === 1 ? '' : 's'}`,
-                                items: updated.map((stage) => `${stage.stage}: ₹${stage.amount.toLocaleString('en-IN')}`),
+                                title: `${moduleValues.Crop || 'Cotton'} investment estimate`,
+                                score: `₹${updated.reduce((total, stage) => total + stage.amount, 0).toLocaleString('en-IN')} total`,
+                                items: [`${updated.length} editable cost stages`, 'Save changes to persist this plan'],
                               })
                             }}
                           />
@@ -823,6 +893,12 @@ function App() {
                       <span>Total investment</span>
                       <strong>₹{investmentPlan.reduce((total, item) => total + item.amount, 0).toLocaleString('en-IN')}</strong>
                     </div>
+                    <div className="investment-save-row">
+                      <span>{investmentSaveState}</span>
+                      <button type="button" onClick={saveInvestmentPlan} disabled={!investmentPlanId || investmentSaveState === 'Saving...'}>
+                        Save changes
+                      </button>
+                    </div>
                   </div>
                 )}
               </form>
@@ -830,12 +906,13 @@ function App() {
             <aside className="module-result-card">
               {moduleResult ? (
                 <>
-                  <div className="result-status"><span>DEMO RESULT</span><strong>{moduleResult.score}</strong></div>
+                  <div className="result-status"><span>{active === 'Crop Scan' ? 'PROTOTYPE SCREENING' : active === 'Fertilizer' ? 'SAMPLE ESTIMATE' : 'DEMO RESULT'}</span><strong>{moduleResult.score}</strong></div>
                   <div className="module-result-icon">{modules.find(([name]) => name === active)?.[2]}</div>
                   <h2>{moduleResult.title}</h2>
                   <ul>
                     {moduleResult.items.map((item) => <li key={item}><span>✓</span>{item}</li>)}
                   </ul>
+                  {moduleResult.link && <a className="module-result-link" href={moduleResult.link.href} target="_blank" rel="noreferrer">{moduleResult.link.label}</a>}
                 </>
               ) : (
                 <>
