@@ -114,6 +114,11 @@ input:focus, select:focus { border-color: #74a86c; box-shadow: 0 0 0 3px rgba(11
 .saved-plan-row { min-height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid #e8eee4; }
 .saved-plan-row span { color: #6f7b69; font-size: 9px; }
 .saved-plan-row button { border: 1px solid #d6e1d1; border-radius: 6px; background: #fff; color: var(--green); padding: 5px 9px; font-size: 9px; font-weight: 800; }
+.history-panel { margin-top: 16px; border: 1px solid #e3e9df; border-radius: 10px; padding: 12px; background: #fbfcfa; }
+.history-panel h3 { margin: 0 0 6px; color: #42523f; font-size: 12px; }
+.history-entry { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid #edf0ea; }
+.history-entry strong { color: #556351; font-size: 10px; }
+.history-entry small { color: #939b8e; font-size: 9px; white-space: nowrap; }
 .camera-panel { border: 1px solid #dfe7da; border-radius: 12px; overflow: hidden; background: #f8faf7; }
 .camera-preview { height: 250px; background: #17251c; display: grid; place-items: center; }
 .camera-preview video, .camera-preview img { width: 100%; height: 250px; object-fit: cover; }

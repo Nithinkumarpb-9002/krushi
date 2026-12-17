@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { apiRequest } from './api.js'
+import { getMandiCities, getModuleDemoResult } from './moduleDemos.js'
 import './App.css'
 
 const modules = [
-  ['Crop Advisor', 'AI recommendations', '🌾'],
+  ['Crop Advisor', 'Crop suggestions', '🌾'],
   ['Crop Scan', 'Image health check', '🔎'],
   ['Disease & Pest', 'Early detection', '🦠'],
   ['Weather', 'Local forecasts', '🌦️'],
-  ['Smart Alerts', 'Timely reminders', '🔔'],
+  ['Smart Phone Notifications', 'Timely reminders', '🔔'],
   ['Fertilizer', 'NPK guidance', '🧪'],
-  ['Medicine', 'Safe treatments', '💊'],
+  ['Trusted Medicine Advisor', 'Safe treatment checks', '💊'],
   ['Soil Analysis', 'Soil health report', '🪨'],
   ['Daily Health', 'Crop monitoring', '📈'],
   ['Mandi Prices', 'Live market rates', '🏷️'],
@@ -20,30 +21,34 @@ const modules = [
 ]
 
 async function analyzeLeafImage(dataUrl) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const image = new Image()
     image.onload = () => {
-      const canvas = document.createElement('canvas')
-      canvas.width = 120
-      canvas.height = 120
-      const context = canvas.getContext('2d', { willReadFrequently: true })
-      context.drawImage(image, 0, 0, 120, 120)
-      const pixels = context.getImageData(0, 0, 120, 120).data
-      let brown = 0
-      let yellow = 0
-      let dark = 0
-      for (let i = 0; i < pixels.length; i += 16) {
-        const r = pixels[i]
-        const g = pixels[i + 1]
-        const b = pixels[i + 2]
-        if (r > g * 1.05 && r > b * 1.15) brown++
-        if (r > 115 && g > 95 && b < r * 0.75) yellow++
-        if (r + g + b < 190) dark++
+      try {
+        const canvas = document.createElement('canvas')
+        canvas.width = 120
+        canvas.height = 120
+        const context = canvas.getContext('2d', { willReadFrequently: true })
+        if (!context) throw new Error('Canvas analysis is unavailable')
+        context.drawImage(image, 0, 0, 120, 120)
+        const pixels = context.getImageData(0, 0, 120, 120).data
+        let brown = 0
+        let yellow = 0
+        let dark = 0
+        for (let i = 0; i < pixels.length; i += 16) {
+          const r = pixels[i]
+          const g = pixels[i + 1]
+          const b = pixels[i + 2]
+          if (r > g * 1.05 && r > b * 1.15) brown++
+          if (r > 115 && g > 95 && b < r * 0.75) yellow++
+          if (r + g + b < 190) dark++
+        }
+        resolve(brown + yellow + dark > 13 ? 'damaged' : 'healthy')
+      } catch {
+        reject(new Error('Could not analyze this scan. Try capturing the image again.'))
       }
-      const damage = brown + yellow + dark
-      resolve(damage > 13 ? 'damaged' : 'healthy')
     }
-    image.onerror = () => resolve('damaged')
+    image.onerror = () => reject(new Error('Could not read the captured image. Try scanning it again.'))
     image.src = dataUrl
   })
 }
@@ -53,13 +58,13 @@ const moduleCopy = {
     fields: [['Crop name', 'text']],
     action: 'Analyze Scanned Leaf',
     heading: 'Scan crop health with your camera',
-    description: 'Use the live camera to detect disease and pest damage in the plant.',
+    description: 'Run a prototype leaf screening with your camera. It is not a disease diagnosis.',
   },
   'Disease & Pest': {
-    fields: [['Affected crop', 'text'], ['Visible symptoms', 'text']],
+    fields: [['Affected crop', 'select'], ['Visible symptoms', 'text']],
     action: 'Identify Problem',
     heading: 'Disease and pest detection',
-    description: 'Enter visible symptoms to receive a probable diagnosis and treatment advice.',
+    description: 'Enter symptoms for a sample symptom-based suggestion, not a medical diagnosis.',
   },
   'Weather': {
     fields: [],
@@ -67,20 +72,20 @@ const moduleCopy = {
     heading: 'Weather intelligence',
     description: 'Get a local forecast and farming precautions for the selected period.',
   },
-  'Smart Alerts': {
-    fields: [['Alert type', 'select'], ['Reminder time', 'time']],
-    action: 'Create Smart Alert',
-    heading: 'Plan timely farm reminders',
-    description: 'Configure irrigation, spraying, sowing and market reminders.',
+  'Smart Phone Notifications': {
+    fields: [['Notification type', 'select'], ['Notification time', 'time']],
+    action: 'Schedule Reminder',
+    heading: 'Schedule a farm notification',
+    description: 'Schedule a browser reminder while KRUSHI remains open on this device.',
   },
   'Fertilizer': {
-    fields: [['Crop', 'text'], ['Field size (acre)', 'number']],
+    fields: [['Crop', 'select'], ['Field size (acre)', 'number']],
     action: 'Find Best Fertilizer',
-    heading: 'AI fertilizer scanner',
-    description: 'Scan the crop or soil, then receive trusted fertilizer, price and nearby shop guidance.',
+    heading: 'Fertilizer scan & estimate',
+    description: 'Scan the crop or soil for sample fertilizer guidance, estimated cost and a nearby shop search.',
   },
-  'Medicine': {
-    fields: [['Crop', 'text'], ['Disease or pest', 'text']],
+  'Trusted Medicine Advisor': {
+    fields: [['Crop', 'select'], ['Disease or pest', 'text']],
     action: 'Find Safe Treatment',
     heading: 'Trusted medicine advisor',
     description: 'Compare commonly used treatments and safety precautions.',
@@ -98,19 +103,19 @@ const moduleCopy = {
     description: 'Record field observations and track crop progress over time.',
   },
   'Mandi Prices': {
-    fields: [['Crop', 'text'], ['Mandi city', 'text']],
+    fields: [['Crop', 'select'], ['Mandi city', 'select']],
     action: 'Check Mandi Price',
     heading: 'Latest mandi price checker',
     description: 'Compare today’s indicative market price and recent trend.',
   },
   'Seed Prices': {
-    fields: [['Seed type', 'text'], ['Quantity (kg)', 'number']],
+    fields: [['Seed type', 'select'], ['Quantity (kg)', 'number']],
     action: 'Compare Seed Prices',
     heading: 'Compare seed suppliers',
     description: 'Estimate seed cost across nearby suppliers and varieties.',
   },
   'Market Compare': {
-    fields: [['Crop', 'text'], ['Search radius (km)', 'number']],
+    fields: [['Crop', 'select'], ['Search radius (km)', 'number']],
     action: 'Compare Nearby Markets',
     heading: 'Find the best nearby market',
     description: 'Compare distance, price and transport cost for local markets.',
@@ -122,23 +127,21 @@ const moduleCopy = {
     description: 'Calculate the total investment required before sowing.',
   },
   'Profit AI': {
-    fields: [['Crop', 'text'], ['Expected yield (q)', 'number'], ['Mandi price (₹/q)', 'number'], ['Total investment (₹)', 'number']],
+    fields: [['Crop', 'select'], ['Expected yield (q)', 'number'], ['Mandi price (₹/q)', 'number'], ['Total investment (₹)', 'number']],
     action: 'Predict Profit',
     heading: 'AI profit prediction',
     description: 'Estimate revenue, profit and break-even yield for the selected crop.',
   },
-  'Smart Phone Notifications': {
-    fields: [['Notification type', 'select'], ['Phone number', 'tel']],
-    action: 'Enable Notification',
-    heading: 'Configure smart phone alerts',
-    description: 'Choose which farming updates you want to receive.',
-  },
-  'Trusted Medicine Advisor': {
-    fields: [['Crop', 'text'], ['Disease or pest', 'text']],
-    action: 'Find Safe Treatment',
-    heading: 'Trusted medicine advisor',
-    description: 'Review suggested treatments and safe application guidance.',
-  },
+}
+
+const selectDefaults = {
+  'Affected crop': 'Cotton',
+  'Crop': 'Cotton',
+  'Crop stage': 'Vegetative',
+  'Health condition': 'Healthy',
+  'Mandi city': 'Lasalgaon',
+  'Notification type': 'Weather alerts',
+  'Seed type': 'Cotton',
 }
 
 function App() {
@@ -158,6 +161,7 @@ function App() {
   const [moduleValues, setModuleValues] = useState({})
   const [moduleResult, setModuleResult] = useState(null)
   const [moduleError, setModuleError] = useState('')
+  const [recentRecords, setRecentRecords] = useState([])
   const [scanImage, setScanImage] = useState('')
   const [scanStatus, setScanStatus] = useState('')
   const [investmentPlan, setInvestmentPlan] = useState([])
@@ -172,9 +176,18 @@ function App() {
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
   const streamRef = useRef(null)
+  const notificationTimersRef = useRef(new Set())
   const weather = useMemo(() => ({ temp: '28°C', rain: '72%', humidity: '68%' }), [])
 
   const update = (event) => setForm({ ...form, [event.target.name]: event.target.value })
+  const saveRecord = async (type, payload) => {
+    const record = await apiRequest('/api/records', {
+      method: 'POST',
+      body: JSON.stringify({ type, payload }),
+    })
+    setRecentRecords((records) => [record, ...records].slice(0, 6))
+    return record
+  }
 
   useEffect(() => {
     let activeRequest = true
@@ -199,6 +212,31 @@ function App() {
       })
       .catch((error) => {
         if (activeRequest) setModuleError(`Saved plans could not be loaded: ${error.message}`)
+      })
+    return () => {
+      activeRequest = false
+    }
+  }, [active])
+
+  useEffect(() => {
+    const recordType = {
+      'Crop Scan': 'crop-scan',
+      Fertilizer: 'crop-scan',
+      'Daily Health': 'daily-health',
+      'Smart Phone Notifications': 'alert',
+      Weather: 'module-result',
+    }[active]
+    if (!recordType) return
+    let activeRequest = true
+    apiRequest(`/api/records?type=${recordType}`)
+      .then(({ records }) => {
+        const matchingRecords = ['Weather', 'Crop Scan', 'Fertilizer'].includes(active)
+          ? records.filter((record) => record.payload.module === active)
+          : records
+        if (activeRequest) setRecentRecords(matchingRecords.slice(0, 6))
+      })
+      .catch((error) => {
+        if (activeRequest) setModuleError(`Recent records could not be loaded: ${error.message}`)
       })
     return () => {
       activeRequest = false
@@ -245,17 +283,20 @@ function App() {
 
   useEffect(() => {
     if (active !== 'Weather') return
-
+    let isCurrent = true
     const fallback = { latitude: 19.9975, longitude: 73.7898, label: 'Nashik, Maharashtra' }
     const loadWeather = async (coords, label) => {
+      if (!isCurrent) return
       setLocation({ ...coords, label })
       setWeatherInfo({ status: 'Locating weather...' })
+      let result
       try {
         const query = new URLSearchParams({
           latitude: String(coords.latitude),
           longitude: String(coords.longitude),
         })
         const data = await apiRequest(`/api/weather?${query}`)
+        if (!isCurrent) return
         setWeatherInfo({
           status: 'Live',
           temperature: Math.round(data.current.temperature_2m),
@@ -263,7 +304,7 @@ function App() {
           rain: data.current.precipitation,
           rainChance: data.daily.precipitation_probability_max?.[0],
         })
-        setModuleResult({
+        result = {
           title: `${label} weather`,
           score: `${Math.round(data.current.temperature_2m)}°C`,
           items: [
@@ -274,20 +315,30 @@ function App() {
               ? 'Plan spraying or fertilizer application after the rain.'
               : 'Weather is suitable for routine field operations.',
           ],
-        })
+        }
       } catch {
+        if (!isCurrent) return
         setWeatherInfo({ status: 'Fallback' })
-        setModuleResult({
+        result = {
           title: `${label} weather`,
-          score: '28°C',
-          items: ['Humidity: 68%', 'Rain chance: 72%', 'Avoid spraying during heavy rain', 'Check the forecast again when internet is available'],
-        })
+          score: 'Sample 28°C',
+          items: ['Humidity: 68%', 'Rain chance: 72%', 'Avoid spraying during heavy rain', 'Live forecast is unavailable; these values are sample data.'],
+        }
+      }
+      if (!isCurrent) return
+      setModuleResult(result)
+      try {
+        await saveRecord('module-result', { module: 'Weather', location: label, result })
+      } catch (error) {
+        setModuleError(`Weather result could not be saved: ${error.message}`)
       }
     }
 
     if (!navigator.geolocation) {
       loadWeather(fallback, fallback.label)
-      return
+      return () => {
+        isCurrent = false
+      }
     }
     navigator.geolocation.getCurrentPosition(
       (position) => loadWeather({
@@ -297,10 +348,14 @@ function App() {
       () => loadWeather(fallback, fallback.label),
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 300000 }
     )
+    return () => {
+      isCurrent = false
+    }
   }, [active])
 
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach((track) => track.stop())
+    notificationTimersRef.current.forEach((timer) => window.clearTimeout(timer))
   }, [])
 
   const analyze = async (event) => {
@@ -414,6 +469,55 @@ function App() {
       return
     }
 
+    if (name === 'Smart Phone Notifications') {
+      if (typeof window.Notification === 'undefined') {
+        setModuleError('This browser does not support desktop notifications.')
+        return
+      }
+      const notificationType = value('Notification type') || 'Weather alerts'
+      const time = value('Notification time')
+      const permission = window.Notification.permission === 'default'
+        ? await window.Notification.requestPermission()
+        : window.Notification.permission
+      if (permission !== 'granted') {
+        setModuleError('Notification permission was not granted. Allow it in your browser settings to schedule a reminder.')
+        return
+      }
+      const [hours, minutes] = time.split(':').map(Number)
+      const scheduledAt = new Date()
+      scheduledAt.setHours(hours, minutes, 0, 0)
+      if (scheduledAt <= new Date()) scheduledAt.setDate(scheduledAt.getDate() + 1)
+      const delay = scheduledAt.getTime() - Date.now()
+      const timer = window.setTimeout(() => {
+        try {
+          new window.Notification(`KRUSHI: ${notificationType}`, {
+            body: 'Your scheduled farm reminder is due.',
+          })
+        } catch (error) {
+          setModuleError(`Reminder could not be displayed: ${error.message}`)
+        } finally {
+          notificationTimersRef.current.delete(timer)
+        }
+      }, delay)
+      notificationTimersRef.current.add(timer)
+      const result = {
+        title: 'Farm reminder scheduled',
+        score: scheduledAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        items: [
+          `Reminder: ${notificationType}`,
+          `Scheduled for ${scheduledAt.toLocaleString()}.`,
+          'Keep this browser tab open; this demo reminder does not run after the app closes.',
+        ],
+      }
+      setModuleResult(result)
+      try {
+        await saveRecord('alert', { notificationType, scheduledAt: scheduledAt.toISOString(), result })
+      } catch (error) {
+        setModuleError(`Reminder is scheduled for this session, but could not be saved: ${error.message}`)
+      }
+      return
+    }
+
     if (name === 'Crop Scan' || name === 'Fertilizer') {
       if (!scanImage) {
         setModuleResult({
@@ -425,7 +529,14 @@ function App() {
       }
 
       setScanStatus('Analyzing')
-      const status = await analyzeLeafImage(scanImage)
+      let status
+      try {
+        status = await analyzeLeafImage(scanImage)
+      } catch (error) {
+        setScanStatus('')
+        setModuleError(error.message)
+        return
+      }
       setScanStatus(status)
       const cropName = (value(name === 'Crop Scan' ? 'Crop name' : 'Crop') || 'Crop').trim()
       let result
@@ -474,13 +585,7 @@ function App() {
       }
       setModuleResult(result)
       try {
-        await apiRequest('/api/records', {
-          method: 'POST',
-          body: JSON.stringify({
-            type: 'crop-scan',
-            payload: { crop: cropName, status, module: name, result },
-          }),
-        })
+        await saveRecord('crop-scan', { crop: cropName, status, module: name, result })
       } catch (error) {
         setModuleError(`Scan result could not be saved: ${error.message}`)
       }
@@ -514,88 +619,17 @@ function App() {
       return
     }
 
-    const demos = {
-      'Crop Scan': {
-        title: 'Crop appears healthy',
-        score: '87% confidence',
-        items: ['No major disease patterns detected', 'Leaf color is within a healthy range', 'Repeat the scan after 7 days'],
-      },
-      'Disease & Pest': {
-        title: 'Likely leaf spot disease',
-        score: '82% match',
-        items: ['Remove and dispose of infected leaves', 'Avoid overhead irrigation', 'Consult a local expert before pesticide use'],
-      },
-      'Weather': {
-        title: 'Good conditions for field work',
-        score: '72% rain chance',
-        items: ['Temperature: 27-30°C', 'Light rain possible in the evening', 'Avoid spraying during high humidity'],
-      },
-      'Smart Alerts': {
-        title: 'Alert schedule created',
-        score: 'Enabled',
-        items: [`Type: ${value('Alert type') || 'Irrigation reminder'}`, `Time: ${value('Reminder time') || '06:30'}`, 'A notification will be shown on the dashboard'],
-      },
-      'Fertilizer': {
-        title: 'Recommended application plan',
-        score: 'Per acre',
-        items: ['Nitrogen: 45 kg', 'Phosphorus: 25 kg', 'Potassium: 20 kg', 'Apply in split doses according to crop stage'],
-      },
-      'Medicine': {
-        title: 'Recommended safe treatment',
-        score: 'Standard guidance',
-        items: ['Use neem-based treatment for mild infection', 'Follow the product label dosage', 'Wear protective equipment during application'],
-      },
-      'Soil Analysis': {
-        title: 'Soil health: Good',
-        score: '74/100',
-        items: ['Nitrogen: Moderate', 'Phosphorus: Adequate', 'Potassium: Low', 'Add organic compost to improve structure'],
-      },
-      'Daily Health': {
-        title: 'Daily field record saved',
-        score: 'Today',
-        items: [`Crop stage: ${value('Crop stage') || 'Vegetative'}`, `Condition: ${value('Health condition') || 'Healthy'}`, 'Continue monitoring every 24 hours'],
-      },
-      'Mandi Prices': {
-        title: 'Indicative mandi price',
-        score: '₹2,650/q',
-        items: ['Last 7 days: 4% upward trend', 'Nearby minimum: ₹2,510/q', 'Nearby maximum: ₹2,720/q'],
-      },
-      'Seed Prices': {
-        title: 'Best value seed option',
-        score: '₹4,850 / 10 kg',
-        items: ['Supplier A: ₹4,850', 'Supplier B: ₹5,120', 'Supplier C: ₹5,300', 'Confirm germination percentage before purchase'],
-      },
-      'Market Compare': {
-        title: 'Top nearby market',
-        score: '12 km away',
-        items: ['Lasalgaon: ₹2,720/q - 12 km', 'Nashik: ₹2,650/q - 28 km', 'Pune: ₹2,590/q - 68 km'],
-      },
-      'Investment': {
-        title: 'Estimated investment',
-        score: '₹48,500',
-        items: ['Seed: ₹12,500', 'Labor: ₹18,000', 'Other cost: ₹18,000', 'Keep an emergency reserve of 10%'],
-      },
-      'Profit AI': {
-        title: 'Expected profit',
-        score: '₹67,500',
-        items: ['Estimated revenue: ₹1,15,500', 'Estimated investment: ₹48,000', 'Return on investment: 140%', 'Actual results depend on yield and market prices'],
-      },
-    }
-
-    const result = demos[name] || {
-      title: 'Module ready',
-      score: 'Demo result',
-      items: ['The information was recorded', 'Connect a live API for real-time data', 'This flow is ready for the final integration'],
+    let result
+    try {
+      result = getModuleDemoResult(name, moduleValues)
+    } catch (error) {
+      setModuleError(error.message)
+      return
     }
     setModuleResult(result)
     try {
-      await apiRequest('/api/records', {
-        method: 'POST',
-        body: JSON.stringify({
-          type: name === 'Daily Health' ? 'daily-health' : name === 'Smart Alerts' ? 'alert' : 'module-result',
-          payload: { module: name, inputs: moduleValues, result },
-        }),
-      })
+      const recordType = name === 'Daily Health' ? 'daily-health' : 'module-result'
+      await saveRecord(recordType, { module: name, inputs: moduleValues, result })
     } catch (error) {
       setModuleError(`Result could not be saved: ${error.message}`)
     }
@@ -618,6 +652,7 @@ function App() {
                 setActive(name)
                 setModuleResult(null)
                 setModuleError('')
+                setRecentRecords([])
                 setModuleValues({})
                 setScanImage('')
                 setScanStatus('')
@@ -657,7 +692,7 @@ function App() {
             <section className="advisor-card">
               <div className="card-heading">
                 <div className="heading-icon">🌾</div>
-                <div><h2>Plan your next harvest</h2><p>Enter your farm details for an AI-powered crop recommendation.</p></div>
+                <div><h2>Plan your next harvest</h2><p>Enter farm details to compare sample crop recommendations.</p></div>
               </div>
 
               <form onSubmit={analyze}>
@@ -700,7 +735,7 @@ function App() {
               {results ? (
                 <>
                   <div className="results-heading">
-                    <span>TOP RECOMMENDATIONS</span><strong>{results.length} crops</strong>
+                    <span>DEMO RECOMMENDATIONS</span><strong>{results.length} crops</strong>
                   </div>
                   {advisorNotice && <p className="prototype-notice">{advisorNotice}</p>}
                   {results.map((crop, index) => (
@@ -722,14 +757,14 @@ function App() {
               ) : (
                 <>
                   <div className="prediction-card">
-                    <div className="prediction-head"><span>AI INSIGHT</span><span>Live</span></div>
+                    <div className="prediction-head"><span>DEMO ADVISOR</span><span>Ready</span></div>
                     <div className="prediction-icon">🌱</div>
                     <h3>Ready for smarter planting?</h3>
                     <p>Complete the farm profile to compare suitable crops, expected profit and market demand.</p>
                   </div>
                   <div className="factor-card">
-                    <h3>We analyze 6 factors</h3>
-                    {['Climate suitability', 'Soil compatibility', 'Water availability', 'Budget efficiency', 'Market demand', 'Season timing'].map((factor) => (
+                    <h3>Inputs used in this demo</h3>
+                    {['Planting season', 'Soil type and pH', 'Water availability', 'Farming budget', 'Sample market prices', 'Farm location saved as context'].map((factor) => (
                       <div className="factor" key={factor}><span>✓</span>{factor}</div>
                     ))}
                   </div>
@@ -765,11 +800,14 @@ function App() {
                     {type === 'select' ? (
                       <select
                         name={labelText}
-                        value={moduleValues[labelText] || (active === 'Investment' && labelText === 'Crop' ? 'Cotton' : '')}
+                        value={moduleValues[labelText] || selectDefaults[labelText] || ''}
                         onChange={updateModule}
+                        required
                       >
-                        {labelText === 'Alert type' ? (
-                          <><option>Irrigation reminder</option><option>Spraying reminder</option><option>Sowing reminder</option><option>Market alert</option></>
+                        {labelText === 'Crop' || labelText === 'Affected crop' || labelText === 'Seed type' ? (
+                          <><option>Cotton</option><option>Rice</option><option>Wheat</option><option>Maize</option><option>Soybean</option></>
+                        ) : labelText === 'Mandi city' ? (
+                          getMandiCities().map((city) => <option key={city}>{city}</option>)
                         ) : labelText === 'Crop stage' ? (
                           <><option>Vegetative</option><option>Flowering</option><option>Fruiting</option><option>Harvest ready</option></>
                         ) : labelText === 'Health condition' ? (
@@ -778,8 +816,6 @@ function App() {
                           <><option>Today</option><option>3-day forecast</option><option>7-day forecast</option></>
                         ) : labelText === 'Notification type' ? (
                           <><option>Weather alerts</option><option>Crop health alerts</option><option>Mandi prices</option><option>All notifications</option></>
-                        ) : labelText === 'Crop' && active === 'Investment' ? (
-                          <><option>Cotton</option><option>Rice</option><option>Wheat</option><option>Maize</option><option>Soybean</option></>
                         ) : (
                           <><option>Not specified</option></>
                         )}
@@ -788,8 +824,10 @@ function App() {
                       <input
                         name={labelText}
                         type={type}
-                        min={labelText === 'Field size (acre)' ? '0.1' : type === 'number' ? '0' : undefined}
-                        step={labelText === 'Field size (acre)' ? '0.1' : type === 'number' ? '1' : undefined}
+                        min={labelText === 'Soil pH' ? '3' : labelText === 'Field size (acre)' ? '0.1' : ['Nitrogen (kg/acre)', 'Phosphorus (kg/acre)', 'Potassium (kg/acre)', 'Total investment (₹)'].includes(labelText) ? '0' : type === 'number' ? '0.1' : undefined}
+                        max={labelText === 'Soil pH' ? '10' : undefined}
+                        step={labelText === 'Soil pH' ? '0.1' : type === 'number' ? '0.1' : undefined}
+                        required={!['Crop name', 'Field notes'].includes(labelText)}
                         accept={type === 'file' ? 'image/*' : undefined}
                         value={type === 'file' ? undefined : (moduleValues[labelText] || '')}
                         onChange={updateModule}
@@ -843,7 +881,7 @@ function App() {
                 )}
                 {active === 'Crop Scan' && scanImage && (
                   <div className="scan-preview">
-                    <img src={scanImage} alt="Uploaded crop leaf preview" />
+                    <img src={scanImage} alt="Captured crop leaf preview" />
                     <div>
                       <strong>Image ready</strong>
                       <span>{scanStatus === 'damaged' ? 'Possible damage detected' : scanStatus === 'healthy' ? 'Healthy appearance detected' : 'Ready for prototype screening'}</span>
@@ -902,11 +940,33 @@ function App() {
                   </div>
                 )}
               </form>
+              {recentRecords.length > 0 && (
+                <section className="history-panel">
+                  <h3>Recent {active === 'Smart Phone Notifications' ? 'reminders' : active === 'Daily Health' ? 'field records' : active === 'Weather' ? 'forecasts' : 'scans'}</h3>
+                  {recentRecords.map((record) => (
+                    <div className="history-entry" key={record.id}>
+                      <strong>{record.payload.result?.title || record.payload.module || 'Farm record'}</strong>
+                      <small>{new Date(record.createdAt).toLocaleString()}</small>
+                    </div>
+                  ))}
+                </section>
+              )}
             </section>
             <aside className="module-result-card">
               {moduleResult ? (
                 <>
-                  <div className="result-status"><span>{active === 'Crop Scan' ? 'PROTOTYPE SCREENING' : active === 'Fertilizer' ? 'SAMPLE ESTIMATE' : 'DEMO RESULT'}</span><strong>{moduleResult.score}</strong></div>
+                  <div className="result-status">
+                    <span>
+                      {active === 'Crop Scan'
+                        ? 'PROTOTYPE SCREENING'
+                        : active === 'Fertilizer'
+                          ? 'SAMPLE ESTIMATE'
+                          : active === 'Weather'
+                            ? weatherInfo?.status === 'Live' ? 'LIVE FORECAST' : 'WEATHER SAMPLE'
+                            : 'DEMO RESULT'}
+                    </span>
+                    <strong>{moduleResult.score}</strong>
+                  </div>
                   <div className="module-result-icon">{modules.find(([name]) => name === active)?.[2]}</div>
                   <h2>{moduleResult.title}</h2>
                   <ul>

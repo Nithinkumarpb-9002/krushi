@@ -28,7 +28,7 @@ test('API persists crop recommendations and edited investment plans in SQLite', 
     const recommendationResponse = await fetch(`${instance.baseUrl}/api/recommendations/crops`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ season: 'Rabi', soil: 'Black Soil', ph: 7, budget: 50000 }),
+      body: JSON.stringify({ season: 'Rabi', soil: 'Black Soil', water: 'Good', ph: 7, budget: 50000 }),
     })
     assert.equal(recommendationResponse.status, 200)
     const recommendationBody = await recommendationResponse.json()

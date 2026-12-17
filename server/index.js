@@ -9,6 +9,8 @@ import { buildInvestmentPlan, recommendCrops } from './domain.js'
 const require = createRequire(import.meta.url)
 const defaultDatabasePath = fileURLToPath(new URL('../data/krushi.sqlite', import.meta.url))
 const validCrops = new Set(['Cotton', 'Rice', 'Wheat', 'Maize', 'Soybean'])
+const validSoils = new Set(['Black Soil', 'Red Soil', 'Alluvial Soil', 'Sandy Soil', 'Clay Soil'])
+const validWaterOptions = new Set(['Good', 'Moderate', 'Limited', 'Rain-fed'])
 const validRecordTypes = new Set(['crop-advisor', 'crop-scan', 'daily-health', 'alert', 'module-result'])
 const maxBodyBytes = 2 * 1024 * 1024
 const buildDirectory = resolve(fileURLToPath(new URL('../dist', import.meta.url)))
@@ -143,8 +145,8 @@ export async function createApiServer({ databaseFile = resolve(process.env.KRUSH
         }
         const ph = Number(body.ph)
         const budget = Number(body.budget)
-        if (!['Kharif', 'Rabi', 'Zaid'].includes(body.season)) {
-          sendJson(response, 400, { error: 'Choose a supported planting season' })
+        if (!['Kharif', 'Rabi', 'Zaid'].includes(body.season) || !validSoils.has(body.soil) || !validWaterOptions.has(body.water)) {
+          sendJson(response, 400, { error: 'Choose a supported season, soil type, and water availability' })
           return
         }
         if (!Number.isFinite(ph) || ph < 3 || ph > 10 || !Number.isFinite(budget) || budget <= 0) {
@@ -161,7 +163,7 @@ export async function createApiServer({ databaseFile = resolve(process.env.KRUSH
           id: record.id,
           recommendations,
           source: 'prototype-rules',
-          disclaimer: 'Demonstration recommendations only; validate with a local agricultural expert.',
+          disclaimer: 'Rule-based demo only. Market figures are sample data and the location is not climate-adjusted; confirm with a local agricultural expert.',
         })
         return
       }

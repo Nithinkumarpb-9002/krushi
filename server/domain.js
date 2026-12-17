@@ -27,49 +27,54 @@ const cropMarketData = {
   Soybean: { profit: 108, market: '₹4,850/q', risk: 'Medium' },
 }
 
-export function recommendCrops({ season, soil, ph, budget }) {
-  let ranked = [
-    ['Cotton', 94, 'Strong market demand and suitable season'],
-    ['Soybean', 88, 'Good fit for black soil and available water'],
-    ['Rice', 82, 'Reliable yield with a moderate initial investment'],
-  ]
-
-  if (season === 'Rabi') {
-    ranked = [
-      ['Wheat', 93, 'Excellent seasonal match and established market'],
-      ['Soybean', 78, 'Possible, but Rabi suitability is moderate'],
-      ['Maize', 74, 'Good return with flexible sowing window'],
-    ]
-  } else if (soil === 'Sandy Soil') {
-    ranked = [
-      ['Maize', 86, 'Performs well in sandy, free-draining soil'],
-      ['Cotton', 84, 'Tolerates sandy soils with irrigation support'],
-      ['Soybean', 76, 'Moderate suitability with nutrient management'],
-    ]
+export function recommendCrops({ season, soil, ph, budget, water }) {
+  const seasonScores = {
+    Kharif: { Cotton: 88, Soybean: 84, Rice: 80, Maize: 78, Wheat: 55 },
+    Rabi: { Wheat: 93, Maize: 82, Soybean: 76, Rice: 70, Cotton: 55 },
+    Zaid: { Maize: 88, Rice: 80, Soybean: 70, Cotton: 66, Wheat: 55 },
   }
-
-  if (ph < 5.5 || ph > 8) {
-    ranked = ranked.map(([crop, score, reason], index) => [
-      crop,
-      Math.max(55, score - 8 - index),
-      `${reason}; soil pH needs correction`,
-    ])
+  const soilAdjustments = {
+    'Black Soil': { Cotton: 7, Soybean: 5, Wheat: 2 },
+    'Red Soil': { Soybean: 5, Maize: 4, Cotton: 3, Rice: -6 },
+    'Alluvial Soil': { Rice: 8, Wheat: 6, Maize: 4, Soybean: 1 },
+    'Sandy Soil': { Maize: 8, Cotton: 4, Soybean: -2, Rice: -8 },
+    'Clay Soil': { Rice: 5, Wheat: 3, Cotton: -1, Maize: -3, Soybean: -2 },
   }
-  if (budget < 40000) {
-    ranked = ranked.map(([crop, score, reason]) => [
-      crop,
-      score - 4,
-      `${reason}; keep input costs under ₹40,000`,
-    ])
+  const waterAdjustments = {
+    Good: { Rice: 3 },
+    Moderate: {},
+    Limited: { Rice: -14, Cotton: -3, Maize: 2, Soybean: 2 },
+    'Rain-fed': { Rice: -16, Cotton: -4, Maize: 3, Soybean: 3 },
   }
+  const seasonName = seasonScores[season] ? season : 'Kharif'
+  const soilName = soilAdjustments[soil] ? soil : 'Black Soil'
+  const waterName = waterAdjustments[water] ? water : 'Good'
+  const scores = seasonScores[seasonName]
+  const soilEffects = soilAdjustments[soilName]
+  const waterEffects = waterAdjustments[waterName]
 
-  return ranked.map(([name, score, reason]) => ({
-    name,
-    score,
-    reason,
-    season: name === 'Wheat' ? 'Rabi' : 'Kharif',
-    ...cropMarketData[name],
-  }))
+  return Object.entries(scores)
+    .map(([name, baseScore]) => {
+      let score = baseScore + (soilEffects[name] || 0) + (waterEffects[name] || 0)
+      const reasons = [`${seasonName} season, ${soilName.toLowerCase()} and ${waterName.toLowerCase()} water fit`]
+      if (ph < 5.5 || ph > 8) {
+        score -= 8
+        reasons.push('soil pH needs correction')
+      }
+      if (budget < 40000) {
+        score -= 4
+        reasons.push('consider lower-cost inputs')
+      }
+      return {
+        name,
+        score: Math.max(40, Math.min(98, score)),
+        reason: reasons.join('; '),
+        season: seasonName,
+        ...cropMarketData[name],
+      }
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3)
 }
 
 export function buildInvestmentPlan(crop, acres) {

@@ -23,8 +23,21 @@ test('out-of-range soil pH lowers crop scores and adds correction guidance', () 
     budget: 50000,
   })
 
-  assert.equal(recommendations[0].score, 86)
+  assert.equal(recommendations[0].score, 87)
   assert.match(recommendations[0].reason, /pH needs correction/)
+})
+
+test('limited water demotes rice in otherwise similar Kharif recommendations', () => {
+  const recommendations = recommendCrops({
+    season: 'Kharif',
+    soil: 'Black Soil',
+    ph: 7,
+    budget: 50000,
+    water: 'Limited',
+  })
+
+  assert.equal(recommendations.some((crop) => crop.name === 'Rice'), false)
+  assert.match(recommendations[0].reason, /limited water fit/)
 })
 
 test('investment plan scales every stage by field size and calculates total', () => {
