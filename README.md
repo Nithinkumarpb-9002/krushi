@@ -52,3 +52,4 @@ Camera and location need browser permission; camera access requires HTTPS or loc
 - `npm start` — serve the production build and API.
 - `npm run lint` — run Oxlint.
 - `npm test` — run API and domain tests.
+- `npm test` — run API and domain tests.

@@ -15,6 +15,9 @@ dist-ssr
 .env.*
 !.env.example
 data/
+*.sqlite
+*.sqlite-*
+*.db
 
 # Editor directories and files
 .vscode/*
