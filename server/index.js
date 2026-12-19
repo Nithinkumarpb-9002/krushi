@@ -1,10 +1,25 @@
+import 'dotenv/config'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, extname, isAbsolute, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import initSqlJs from 'sql.js'
+import {
+  clearSessionCookie,
+  getCookie,
+  getSessionUser,
+  hashPassword,
+  issueSession,
+  normalizeEmail,
+  revokeSession,
+  sessionCookie,
+  verifyPassword,
+} from './auth.js'
 import { buildInvestmentPlan, recommendCrops } from './domain.js'
+import { isMandiConfigured, fetchMandiPrices } from './providers/dataGov.js'
+import { analyzeCropImage, isGeminiConfigured } from './providers/gemini.js'
 
 const require = createRequire(import.meta.url)
 const defaultDatabasePath = fileURLToPath(new URL('../data/krushi.sqlite', import.meta.url))
@@ -12,7 +27,11 @@ const validCrops = new Set(['Cotton', 'Rice', 'Wheat', 'Maize', 'Soybean'])
 const validSoils = new Set(['Black Soil', 'Red Soil', 'Alluvial Soil', 'Sandy Soil', 'Clay Soil'])
 const validWaterOptions = new Set(['Good', 'Moderate', 'Limited', 'Rain-fed'])
 const validRecordTypes = new Set(['crop-advisor', 'crop-scan', 'daily-health', 'alert', 'module-result'])
-const maxBodyBytes = 2 * 1024 * 1024
+const maxBodyBytes = 8 * 1024 * 1024
+const loginAttempts = new Map()
+const requestLimits = new Map()
+let lastRateLimitCleanup = 0
+const dummyPasswordHash = hashPassword(randomBytes(32).toString('hex'))
 const buildDirectory = resolve(fileURLToPath(new URL('../dist', import.meta.url)))
 const contentTypes = {
   '.css': 'text/css; charset=utf-8',
@@ -66,9 +85,10 @@ function getRows(database, query, parameters = []) {
   }
 }
 
-function persistRecord(database, type, payload) {
+function persistRecord(database, userId, type, payload) {
   const createdAt = new Date().toISOString()
-  database.run('INSERT INTO farm_records (type, payload, created_at) VALUES (?, ?, ?)', [
+  database.run('INSERT INTO farm_records (user_id, type, payload, created_at) VALUES (?, ?, ?, ?)', [
+    userId,
     type,
     JSON.stringify(payload),
     createdAt,
@@ -77,8 +97,8 @@ function persistRecord(database, type, payload) {
   return { id, type, payload, createdAt }
 }
 
-function findRecord(database, id, type) {
-  const [record] = getRows(database, 'SELECT id, type, payload, created_at FROM farm_records WHERE id = ? AND type = ?', [id, type])
+function findRecord(database, userId, id, type) {
+  const [record] = getRows(database, 'SELECT id, type, payload, created_at FROM farm_records WHERE user_id = ? AND id = ? AND type = ?', [userId, id, type])
   if (!record) return null
   return {
     id: record.id,
@@ -86,6 +106,69 @@ function findRecord(database, id, type) {
     payload: JSON.parse(record.payload),
     createdAt: record.created_at,
   }
+}
+
+function allowAuthAttempt(request, pathname) {
+  const now = Date.now()
+  const key = `${request.socket.remoteAddress || 'unknown'}:${pathname}`
+  const recentAttempts = (loginAttempts.get(key) || []).filter((time) => now - time < 15 * 60 * 1000)
+  if (recentAttempts.length >= 10) {
+    loginAttempts.set(key, recentAttempts)
+    return false
+  }
+  recentAttempts.push(now)
+  loginAttempts.set(key, recentAttempts)
+  if (now - lastRateLimitCleanup > 60 * 1000) {
+    for (const [attemptKey, attempts] of loginAttempts) {
+      if (!attempts.some((time) => now - time < 15 * 60 * 1000)) loginAttempts.delete(attemptKey)
+    }
+    lastRateLimitCleanup = now
+  }
+  return true
+}
+
+function allowUserRequest(userId, key, limit, windowMs) {
+  const now = Date.now()
+  const mapKey = `${userId}:${key}`
+  const recent = (requestLimits.get(mapKey) || []).filter((time) => now - time < windowMs)
+  if (recent.length >= limit) {
+    requestLimits.set(mapKey, recent)
+    return false
+  }
+  recent.push(now)
+  requestLimits.set(mapKey, recent)
+  if (now - lastRateLimitCleanup > 60 * 1000) {
+    for (const [requestKey, timestamps] of requestLimits) {
+      if (!timestamps.some((time) => now - time < 15 * 60 * 1000)) requestLimits.delete(requestKey)
+    }
+    lastRateLimitCleanup = now
+  }
+  return true
+}
+
+function isSameOrigin(request) {
+  const origin = request.headers.origin
+  if (!origin) return true
+  let originUrl
+  try {
+    originUrl = new URL(origin)
+  } catch {
+    return false
+  }
+  const requestAuthority = String(request.headers.host || '').toLowerCase()
+  const originAuthority = originUrl.host.toLowerCase()
+  if (originUrl.protocol !== 'https:' && originUrl.protocol !== 'http:') return false
+  const localHosts = new Set(['localhost', '127.0.0.1', '::1'])
+  if (process.env.NODE_ENV === 'production' &&
+      originUrl.protocol !== 'https:' &&
+      !localHosts.has(originUrl.hostname.toLowerCase())) return false
+  const developmentOrigins = new Set(['http://localhost:5173', 'http://127.0.0.1:5173'])
+  if (process.env.NODE_ENV !== 'production' && developmentOrigins.has(originUrl.origin)) return true
+  return originAuthority === requestAuthority
+}
+
+function publicUser(user) {
+  return { id: user.id, email: user.email }
 }
 
 function serveBuiltClient(pathname, response) {
@@ -127,13 +210,132 @@ export async function createApiServer({ databaseFile = resolve(process.env.KRUSH
       created_at TEXT NOT NULL
     )
   `)
-  const saveDatabase = () => writeFileSync(databasePath, Buffer.from(database.export()))
+  database.run(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      password_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `)
+  database.run(`
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `)
+  const recordColumns = getRows(database, 'PRAGMA table_info(farm_records)')
+  if (!recordColumns.some((column) => column.name === 'user_id')) {
+    database.run('ALTER TABLE farm_records ADD COLUMN user_id INTEGER REFERENCES users(id)')
+  }
+  database.run('CREATE INDEX IF NOT EXISTS farm_records_user_type_id ON farm_records (user_id, type, id)')
+  database.run('CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions (expires_at)')
+  database.run('DELETE FROM sessions WHERE expires_at <= ?', [new Date().toISOString()])
+  const saveDatabase = () => {
+    const temporaryPath = `${databasePath}.tmp`
+    writeFileSync(temporaryPath, Buffer.from(database.export()))
+    renameSync(temporaryPath, databasePath)
+  }
 
   const server = createServer(async (request, response) => {
     const url = new URL(request.url || '/', 'http://localhost')
     try {
       if (request.method === 'GET' && url.pathname === '/api/health') {
-        sendJson(response, 200, { status: 'ok', database: 'sqlite' })
+        sendJson(response, 200, {
+          status: 'ok',
+          database: 'sqlite',
+          features: {
+            cropAi: isGeminiConfigured(),
+            officialMandiPrices: isMandiConfigured(),
+          },
+        })
+        return
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/auth/me') {
+        const user = getSessionUser(database, getCookie(request, 'krushi_session'))
+        sendJson(response, 200, { user: user ? publicUser(user) : null })
+        return
+      }
+
+      if (request.method === 'POST' && ['/api/auth/register', '/api/auth/login'].includes(url.pathname)) {
+        if (!isSameOrigin(request)) {
+          sendJson(response, 403, { error: 'Request origin is not allowed' })
+          return
+        }
+        if (!allowAuthAttempt(request, url.pathname)) {
+          sendJson(response, 429, { error: 'Too many account attempts. Wait 15 minutes and try again.' })
+          return
+        }
+        const body = await readJson(request)
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(response, 400, { error: 'Request must be a JSON object' })
+          return
+        }
+        const email = normalizeEmail(body.email)
+        const password = body.password
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 ||
+            typeof password !== 'string' || password.length < 12 || password.length > 128) {
+          sendJson(response, 400, { error: 'Enter a valid email and a password between 12 and 128 characters' })
+          return
+        }
+
+        let user
+        if (url.pathname === '/api/auth/register') {
+          if (getRows(database, 'SELECT id FROM users WHERE email = ?', [email]).length > 0) {
+            sendJson(response, 409, { error: 'An account with this email already exists' })
+            return
+          }
+          const createdAt = new Date().toISOString()
+          database.run('INSERT INTO users (email, password_hash, created_at) VALUES (?, ?, ?)', [
+            email,
+            hashPassword(password),
+            createdAt,
+          ])
+          const [{ id }] = getRows(database, 'SELECT last_insert_rowid() AS id')
+          user = { id, email }
+        } else {
+          const [account] = getRows(database, 'SELECT id, email, password_hash FROM users WHERE email = ?', [email])
+          const passwordMatches = verifyPassword(password, account?.password_hash || dummyPasswordHash)
+          if (!account || !passwordMatches) {
+            sendJson(response, 401, { error: 'Email or password is incorrect' })
+            return
+          }
+          user = { id: account.id, email: account.email }
+        }
+
+        const { token } = issueSession(database, user.id)
+        saveDatabase()
+        response.setHeader('set-cookie', sessionCookie(token))
+        sendJson(response, url.pathname.endsWith('/register') ? 201 : 200, { user: publicUser(user) })
+        return
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/auth/logout') {
+        if (!isSameOrigin(request)) {
+          sendJson(response, 403, { error: 'Request origin is not allowed' })
+          return
+        }
+        revokeSession(database, getCookie(request, 'krushi_session'))
+        saveDatabase()
+        response.setHeader('set-cookie', clearSessionCookie())
+        sendJson(response, 200, { status: 'signed-out' })
+        return
+      }
+
+      const sessionUser = url.pathname.startsWith('/api/')
+        ? getSessionUser(database, getCookie(request, 'krushi_session'))
+        : null
+      if (url.pathname.startsWith('/api/') && !sessionUser) {
+        sendJson(response, 401, { error: 'Sign in to access your farm data' })
+        return
+      }
+      if (url.pathname.startsWith('/api/') &&
+          ['POST', 'PATCH', 'PUT', 'DELETE'].includes(request.method) &&
+          !isSameOrigin(request)) {
+        sendJson(response, 403, { error: 'Request origin is not allowed' })
         return
       }
 
@@ -154,7 +356,7 @@ export async function createApiServer({ databaseFile = resolve(process.env.KRUSH
           return
         }
         const recommendations = recommendCrops({ ...body, ph, budget })
-        const record = persistRecord(database, 'crop-advisor', {
+        const record = persistRecord(database, sessionUser.id, 'crop-advisor', {
           input: { ...body, ph, budget },
           recommendations,
         })
@@ -185,14 +387,14 @@ export async function createApiServer({ databaseFile = resolve(process.env.KRUSH
           sendJson(response, 400, { error: error.message })
           return
         }
-        const record = persistRecord(database, 'investment-plan', plan)
+        const record = persistRecord(database, sessionUser.id, 'investment-plan', plan)
         saveDatabase()
         sendJson(response, 201, { id: record.id, ...plan })
         return
       }
 
       if (request.method === 'GET' && url.pathname === '/api/investment-plans') {
-        const rows = getRows(database, 'SELECT id, payload, created_at FROM farm_records WHERE type = ? ORDER BY id DESC LIMIT 25', ['investment-plan'])
+        const rows = getRows(database, 'SELECT id, payload, created_at FROM farm_records WHERE user_id = ? AND type = ? ORDER BY id DESC LIMIT 25', [sessionUser.id, 'investment-plan'])
         sendJson(response, 200, {
           plans: rows.map((row) => ({
             id: row.id,
@@ -206,7 +408,7 @@ export async function createApiServer({ databaseFile = resolve(process.env.KRUSH
       const investmentMatch = url.pathname.match(/^\/api\/investment-plans\/(\d+)$/)
       if (investmentMatch && request.method === 'PATCH') {
         const id = Number(investmentMatch[1])
-        const record = findRecord(database, id, 'investment-plan')
+        const record = findRecord(database, sessionUser.id, id, 'investment-plan')
         if (!record) {
           sendJson(response, 404, { error: 'Investment plan not found' })
           return
@@ -239,7 +441,7 @@ export async function createApiServer({ databaseFile = resolve(process.env.KRUSH
           stages: record.payload.stages.map((stage) => ({ ...stage, amount: amounts.get(stage.stage) })),
         }
         plan.total = plan.stages.reduce((sum, stage) => sum + stage.amount, 0)
-        database.run('UPDATE farm_records SET payload = ? WHERE id = ?', [JSON.stringify(plan), id])
+        database.run('UPDATE farm_records SET payload = ? WHERE user_id = ? AND id = ?', [JSON.stringify(plan), sessionUser.id, id])
         saveDatabase()
         sendJson(response, 200, { id, ...plan })
         return
@@ -252,8 +454,8 @@ export async function createApiServer({ databaseFile = resolve(process.env.KRUSH
           return
         }
         const rows = type
-          ? getRows(database, 'SELECT id, type, payload, created_at FROM farm_records WHERE type = ? ORDER BY id DESC LIMIT 100', [type])
-          : getRows(database, 'SELECT id, type, payload, created_at FROM farm_records WHERE type != ? ORDER BY id DESC LIMIT 100', ['investment-plan'])
+          ? getRows(database, 'SELECT id, type, payload, created_at FROM farm_records WHERE user_id = ? AND type = ? ORDER BY id DESC LIMIT 100', [sessionUser.id, type])
+          : getRows(database, 'SELECT id, type, payload, created_at FROM farm_records WHERE user_id = ? AND type != ? ORDER BY id DESC LIMIT 100', [sessionUser.id, 'investment-plan'])
         sendJson(response, 200, {
           records: rows.map((row) => ({
             id: row.id,
@@ -273,9 +475,52 @@ export async function createApiServer({ databaseFile = resolve(process.env.KRUSH
           sendJson(response, 400, { error: 'A supported record type and object payload are required' })
           return
         }
-        const record = persistRecord(database, body.type, body.payload)
+        const record = persistRecord(database, sessionUser.id, body.type, body.payload)
         saveDatabase()
         sendJson(response, 201, record)
+        return
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/crop-analysis') {
+        if (!allowUserRequest(sessionUser.id, 'crop-analysis', 10, 10 * 60 * 1000)) {
+          sendJson(response, 429, { error: 'Crop scan limit reached. Wait 10 minutes and try again.' })
+          return
+        }
+        const body = await readJson(request)
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(response, 400, { error: 'Request must be a JSON object' })
+          return
+        }
+        try {
+          const analysis = await analyzeCropImage({
+            imageData: body.imageData,
+            mimeType: body.mimeType,
+            cropName: body.cropName,
+          })
+          sendJson(response, 200, analysis)
+        } catch (error) {
+          sendJson(response, error.statusCode || 502, {
+            error: error.statusCode ? error.message : 'Crop analysis failed',
+          })
+        }
+        return
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/markets') {
+        if (!allowUserRequest(sessionUser.id, 'markets', 30, 60 * 1000)) {
+          sendJson(response, 429, { error: 'Market lookup limit reached. Wait a minute and try again.' })
+          return
+        }
+        const crop = url.searchParams.get('crop')
+        const state = url.searchParams.get('state')
+        const market = url.searchParams.get('market') || ''
+        try {
+          sendJson(response, 200, await fetchMandiPrices({ crop, state, market }))
+        } catch (error) {
+          sendJson(response, error.statusCode || 502, {
+            error: error.statusCode ? error.message : 'Market data request failed',
+          })
+        }
         return
       }
 

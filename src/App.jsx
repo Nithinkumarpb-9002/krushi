@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { apiRequest } from './api.js'
-import { getMandiCities, getModuleDemoResult } from './moduleDemos.js'
+import { getModuleDemoResult } from './moduleDemos.js'
 import './App.css'
 
 const modules = [
@@ -20,45 +20,12 @@ const modules = [
   ['Profit AI', 'Revenue forecast', '📊'],
 ]
 
-async function analyzeLeafImage(dataUrl) {
-  return new Promise((resolve, reject) => {
-    const image = new Image()
-    image.onload = () => {
-      try {
-        const canvas = document.createElement('canvas')
-        canvas.width = 120
-        canvas.height = 120
-        const context = canvas.getContext('2d', { willReadFrequently: true })
-        if (!context) throw new Error('Canvas analysis is unavailable')
-        context.drawImage(image, 0, 0, 120, 120)
-        const pixels = context.getImageData(0, 0, 120, 120).data
-        let brown = 0
-        let yellow = 0
-        let dark = 0
-        for (let i = 0; i < pixels.length; i += 16) {
-          const r = pixels[i]
-          const g = pixels[i + 1]
-          const b = pixels[i + 2]
-          if (r > g * 1.05 && r > b * 1.15) brown++
-          if (r > 115 && g > 95 && b < r * 0.75) yellow++
-          if (r + g + b < 190) dark++
-        }
-        resolve(brown + yellow + dark > 13 ? 'damaged' : 'healthy')
-      } catch {
-        reject(new Error('Could not analyze this scan. Try capturing the image again.'))
-      }
-    }
-    image.onerror = () => reject(new Error('Could not read the captured image. Try scanning it again.'))
-    image.src = dataUrl
-  })
-}
-
 const moduleCopy = {
   'Crop Scan': {
     fields: [['Crop name', 'text']],
     action: 'Analyze Scanned Leaf',
     heading: 'Scan crop health with your camera',
-    description: 'Run a prototype leaf screening with your camera. It is not a disease diagnosis.',
+    description: 'Send a camera image to Google Gemini for visual screening; images are not stored by KRUSHI. Not a confirmed diagnosis.',
   },
   'Disease & Pest': {
     fields: [['Affected crop', 'select'], ['Visible symptoms', 'text']],
@@ -103,7 +70,7 @@ const moduleCopy = {
     description: 'Record field observations and track crop progress over time.',
   },
   'Mandi Prices': {
-    fields: [['Crop', 'select'], ['Mandi city', 'select']],
+    fields: [['Crop', 'select'], ['State', 'text'], ['Market (optional)', 'text']],
     action: 'Check Mandi Price',
     heading: 'Latest mandi price checker',
     description: 'Compare today’s indicative market price and recent trend.',
@@ -139,7 +106,7 @@ const selectDefaults = {
   'Crop': 'Cotton',
   'Crop stage': 'Vegetative',
   'Health condition': 'Healthy',
-  'Mandi city': 'Lasalgaon',
+  'State': 'Maharashtra',
   'Notification type': 'Weather alerts',
   'Seed type': 'Cotton',
 }
@@ -173,11 +140,19 @@ function App() {
   const [location, setLocation] = useState(null)
   const [weatherInfo, setWeatherInfo] = useState(null)
   const [apiStatus, setApiStatus] = useState('Checking')
+  const [user, setUser] = useState(null)
+  const [authLoading, setAuthLoading] = useState(true)
+  const [authMode, setAuthMode] = useState('login')
+  const [authEmail, setAuthEmail] = useState('')
+  const [authPassword, setAuthPassword] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [authSubmitting, setAuthSubmitting] = useState(false)
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
   const streamRef = useRef(null)
   const notificationTimersRef = useRef(new Set())
   const weather = useMemo(() => ({ temp: '28°C', rain: '72%', humidity: '68%' }), [])
+  const accountId = user?.id
 
   const update = (event) => setForm({ ...form, [event.target.name]: event.target.value })
   const saveRecord = async (type, payload) => {
@@ -191,6 +166,16 @@ function App() {
 
   useEffect(() => {
     let activeRequest = true
+    apiRequest('/api/auth/me')
+      .then(({ user: currentUser }) => {
+        if (activeRequest) setUser(currentUser)
+      })
+      .catch(() => {
+        if (activeRequest) setAuthError('Could not connect to the account service. Check that the KRUSHI API is running.')
+      })
+      .finally(() => {
+        if (activeRequest) setAuthLoading(false)
+      })
     apiRequest('/api/health')
       .then(() => {
         if (activeRequest) setApiStatus('Connected')
@@ -204,7 +189,7 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (active !== 'Investment') return
+    if (active !== 'Investment' || !accountId) return
     let activeRequest = true
     apiRequest('/api/investment-plans')
       .then(({ plans }) => {
@@ -216,7 +201,7 @@ function App() {
     return () => {
       activeRequest = false
     }
-  }, [active])
+  }, [active, accountId])
 
   useEffect(() => {
     const recordType = {
@@ -225,12 +210,13 @@ function App() {
       'Daily Health': 'daily-health',
       'Smart Phone Notifications': 'alert',
       Weather: 'module-result',
+      'Mandi Prices': 'module-result',
     }[active]
-    if (!recordType) return
+    if (!recordType || !accountId) return
     let activeRequest = true
     apiRequest(`/api/records?type=${recordType}`)
       .then(({ records }) => {
-        const matchingRecords = ['Weather', 'Crop Scan', 'Fertilizer'].includes(active)
+        const matchingRecords = ['Weather', 'Crop Scan', 'Fertilizer', 'Mandi Prices'].includes(active)
           ? records.filter((record) => record.payload.module === active)
           : records
         if (activeRequest) setRecentRecords(matchingRecords.slice(0, 6))
@@ -241,7 +227,52 @@ function App() {
     return () => {
       activeRequest = false
     }
-  }, [active])
+  }, [active, accountId])
+
+  const submitAuth = async (event) => {
+    event.preventDefault()
+    setAuthError('')
+    setAuthSubmitting(true)
+    try {
+      const { user: authenticatedUser } = await apiRequest(`/api/auth/${authMode === 'register' ? 'register' : 'login'}`, {
+        method: 'POST',
+        body: JSON.stringify({ email: authEmail, password: authPassword }),
+      })
+      setUser(authenticatedUser)
+      setAuthPassword('')
+    } catch (error) {
+      setAuthError(error.message)
+    } finally {
+      setAuthSubmitting(false)
+    }
+  }
+
+  const signOut = async () => {
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' })
+      stopCamera()
+      notificationTimersRef.current.forEach((timer) => window.clearTimeout(timer))
+      notificationTimersRef.current.clear()
+      setUser(null)
+      setRecentRecords([])
+      setSavedInvestmentPlans([])
+      setInvestmentPlan([])
+      setInvestmentPlanId(null)
+      setInvestmentSaveState('')
+      setModuleValues({})
+      setModuleResult(null)
+      setModuleError('')
+      setResults(null)
+      setAdvisorError('')
+      setAdvisorNotice('')
+      setScanImage('')
+      setScanStatus('')
+      setLocation(null)
+      setWeatherInfo(null)
+    } catch (error) {
+      setModuleError(`Could not sign out: ${error.message}`)
+    }
+  }
 
   const stopCamera = () => {
     streamRef.current?.getTracks().forEach((track) => track.stop())
@@ -282,7 +313,7 @@ function App() {
   }
 
   useEffect(() => {
-    if (active !== 'Weather') return
+    if (active !== 'Weather' || !accountId) return
     let isCurrent = true
     const fallback = { latitude: 19.9975, longitude: 73.7898, label: 'Nashik, Maharashtra' }
     const loadWeather = async (coords, label) => {
@@ -351,7 +382,7 @@ function App() {
     return () => {
       isCurrent = false
     }
-  }, [active])
+  }, [active, accountId])
 
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach((track) => track.stop())
@@ -415,6 +446,20 @@ function App() {
       score: `₹${plan.total.toLocaleString('en-IN')} total`,
       items: [`${plan.stages.length} cost stages`, `Field size: ${plan.acres} acre${plan.acres === 1 ? '' : 's'}`, 'Edit amounts and save when ready.'],
     })
+  }
+
+  const selectModule = (name) => {
+    stopCamera()
+    setActive(name)
+    setModuleResult(null)
+    setModuleError('')
+    setRecentRecords([])
+    setModuleValues({})
+    setScanImage('')
+    setScanStatus('')
+    setInvestmentPlan([])
+    setInvestmentPlanId(null)
+    setInvestmentSaveState('')
   }
 
   const runModule = async (event) => {
@@ -529,65 +574,114 @@ function App() {
       }
 
       setScanStatus('Analyzing')
-      let status
+      let analysis
       try {
-        status = await analyzeLeafImage(scanImage)
+        const [header, imageData] = scanImage.split(',')
+        const mimeType = header.match(/^data:(image\/(?:jpeg|png|webp));base64$/)?.[1]
+        if (!mimeType || !imageData) throw new Error('Capture a JPEG, PNG, or WebP crop image')
+        analysis = await apiRequest('/api/crop-analysis', {
+          method: 'POST',
+          body: JSON.stringify({
+            imageData,
+            mimeType,
+            cropName: (value(name === 'Crop Scan' ? 'Crop name' : 'Crop') || '').trim(),
+          }),
+        })
       } catch (error) {
         setScanStatus('')
         setModuleError(error.message)
         return
       }
-      setScanStatus(status)
+      setScanStatus(analysis.healthStatus)
       const cropName = (value(name === 'Crop Scan' ? 'Crop name' : 'Crop') || 'Crop').trim()
-      let result
-      if (name === 'Crop Scan' && status === 'damaged') {
-        result = {
-          title: `${cropName} may show leaf stress`,
-          score: 'Prototype screening',
-          items: [
-            'Possible discoloration or damage detected; this is not a disease diagnosis.',
-            'Check both sides of several leaves and compare with unaffected plants.',
-            'Remove severely damaged leaves and avoid overwatering.',
-            'Ask a local agriculture extension officer before using crop medicines.',
-            'Use any product only when its label lists your crop and follow label directions.',
-          ],
-        }
-      } else if (name === 'Crop Scan') {
-        result = {
-          title: `${cropName} looks healthy`,
-          score: 'Prototype screening',
-          items: [
-            'No obvious discoloration pattern detected in this scan.',
-            'Keep a consistent irrigation schedule and avoid waterlogging.',
-            'Maintain soil health with a soil-test-based nutrient plan.',
-            'Check plants weekly; this camera check cannot rule out disease.',
-          ],
-        }
-      } else {
+      let result = {
+        title: `${cropName} visual health screening`,
+        score: analysis.healthStatus.replace('_', ' '),
+        items: [
+          analysis.summary,
+          ...analysis.possibleIssues,
+          ...analysis.careAdvice,
+          analysis.fertilizerGuidance,
+          analysis.safetyNote,
+        ],
+      }
+      if (name === 'Fertilizer') {
         const acres = Math.max(0.1, Number(value('Field size (acre)')) || 1)
-        const estimatedPrice = status === 'damaged' ? 920 : 780
         const locationLabel = location?.label || 'your current area'
         const mapsQuery = encodeURIComponent(`agriculture fertilizer shop near ${locationLabel}`)
         result = {
-          title: `Sample fertilizer plan for ${cropName}`,
-          score: status === 'damaged' ? 'Review crop stress first' : 'Health support',
+          title: `AI fertilizer guidance for ${cropName}`,
+          score: analysis.healthStatus.replace('_', ' '),
           items: [
-            `Example product: ${status === 'damaged' ? 'balanced NPK fertilizer' : 'soil-test-based NPK + organic matter'}`,
-            `Example price: ₹${Math.round(estimatedPrice * acres).toLocaleString('en-IN')} for ${acres} acre${acres === 1 ? '' : 's'}; confirm local prices`,
-            'Confirm crop, growth stage and soil test before buying or applying.',
-            'Suggestions and prices are examples, not verified product endorsements or live inventory.',
+            analysis.fertilizerGuidance,
+            `Sample budget only: ₹${Math.round(780 * acres).toLocaleString('en-IN')} for ${acres} acre${acres === 1 ? '' : 's'}; this is not a live quote`,
+            'Confirm crop stage and soil-test results before purchase or application.',
+            analysis.safetyNote,
           ],
           link: {
             href: `https://www.google.com/maps/search/?api=1&query=${mapsQuery}`,
             label: 'Search nearby fertilizer shops on Maps',
           },
         }
+      } else {
+        result.title = analysis.healthStatus === 'healthy'
+          ? `${cropName} appears healthy`
+          : analysis.healthStatus === 'possible_issue'
+            ? `Possible ${cropName} health issue`
+            : `${cropName} scan needs review`
       }
       setModuleResult(result)
       try {
-        await saveRecord('crop-scan', { crop: cropName, status, module: name, result })
+        await saveRecord('crop-scan', {
+          crop: cropName,
+          status: analysis.healthStatus,
+          module: name,
+          result,
+          provider: analysis.provider,
+        })
       } catch (error) {
         setModuleError(`Scan result could not be saved: ${error.message}`)
+      }
+      return
+    }
+
+    if (name === 'Mandi Prices') {
+      try {
+        const query = new URLSearchParams({
+          crop: value('Crop') || 'Cotton',
+          state: value('State') || 'Maharashtra',
+        })
+        if (value('Market (optional)')) query.set('market', value('Market (optional)'))
+        const data = await apiRequest(`/api/markets?${query}`)
+        if (data.records.length === 0) {
+          setModuleResult({
+            title: 'No matching mandi price records',
+            score: 'No data',
+            items: ['The official source returned no records for this crop, state and market filter.', 'No sample prices are shown as live values.'],
+          })
+          return
+        }
+        const result = {
+          title: `${data.crop} mandi prices in ${data.state}`,
+          score: `${data.records.length} records`,
+          items: [
+            `Official source: ${data.source}`,
+            ...data.records.slice(0, 5).map((record) =>
+              `${record.market || 'Mandi'}: ₹${record.modalPrice.toLocaleString('en-IN')}/quintal${record.arrivalDate ? ` (${record.arrivalDate})` : ''}`
+            ),
+          ],
+        }
+        setModuleResult(result)
+        await saveRecord('module-result', {
+          module: name,
+          crop: data.crop,
+          state: data.state,
+          fetchedAt: data.fetchedAt,
+          source: data.source,
+          result,
+        })
+      } catch (error) {
+        setModuleError(`Official mandi prices are unavailable: ${error.message}`)
       }
       return
     }
@@ -635,6 +729,41 @@ function App() {
     }
   }
 
+  if (authLoading) {
+    return <main className="auth-screen"><div className="auth-card"><div className="brand-mark">K</div><h1>KRISHI MIND</h1><p>Connecting to your secure farm account...</p></div></main>
+  }
+
+  if (!user) {
+    return (
+      <main className="auth-screen">
+        <form className="auth-card" onSubmit={submitAuth}>
+          <div className="brand-mark">K</div>
+          <span className="eyebrow">SMART FARMING</span>
+          <h1>{authMode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
+          <p>Your farm records are private to your account.</p>
+          <label>Email
+            <input type="email" autoComplete="email" required value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} />
+          </label>
+          <label>Password
+            <input type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength="12" maxLength="128" required value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} />
+          </label>
+          {authMode === 'register' && <small className="auth-hint">Use at least 12 characters.</small>}
+          {authError && <p className="form-error" role="alert">{authError}</p>}
+          <button className="analyze-button" type="submit" disabled={authSubmitting}>
+            {authSubmitting ? 'Please wait...' : authMode === 'login' ? 'Sign in' : 'Create account'}
+          </button>
+          <button className="auth-toggle" type="button" onClick={() => {
+            setAuthMode(authMode === 'login' ? 'register' : 'login')
+            setAuthError('')
+          }}>
+            {authMode === 'login' ? 'New to KRUSHI? Create an account' : 'Already registered? Sign in'}
+          </button>
+          <small className="auth-privacy">Crop images are sent to Gemini for analysis and are not saved by KRUSHI.</small>
+        </form>
+      </main>
+    )
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -647,19 +776,7 @@ function App() {
             <button
               className={active === name ? 'nav-item active' : 'nav-item'}
               key={name}
-              onClick={() => {
-                stopCamera()
-                setActive(name)
-                setModuleResult(null)
-                setModuleError('')
-                setRecentRecords([])
-                setModuleValues({})
-                setScanImage('')
-                setScanStatus('')
-                setInvestmentPlan([])
-                setInvestmentPlanId(null)
-                setInvestmentSaveState('')
-              }}
+              onClick={() => selectModule(name)}
             >
               <span className="nav-icon">{icon}</span>
               <span><strong>{name}</strong><small>{subtitle}</small></span>
@@ -667,24 +784,33 @@ function App() {
           ))}
         </nav>
         <div className="profile">
-          <div className="avatar">RK</div>
-          <div><strong>Ramesh Kumar</strong><small>Farmer</small></div>
-          <button aria-label="Profile menu">⋮</button>
+          <div className="avatar">{user.email.slice(0, 1).toUpperCase()}</div>
+          <div><strong>{user.email}</strong><small>Farm account</small></div>
+          <button type="button" onClick={signOut}>Sign out</button>
         </div>
       </aside>
 
       <main>
         <header className="topbar">
           <div>
-            <span className="eyebrow">NAMASTE, RAMESH</span>
+            <span className="eyebrow">NAMASTE</span>
             <h1>{active === 'Crop Advisor' ? 'Crop Selection Advisor' : active}</h1>
           </div>
+          <select
+            className="mobile-module-picker"
+            aria-label="Choose farming module"
+            value={active}
+            onChange={(event) => selectModule(event.target.value)}
+          >
+            {modules.map(([name]) => <option key={name} value={name}>{name}</option>)}
+          </select>
           <div className="weather-strip">
             <span className={apiStatus === 'Connected' ? 'api-badge connected' : 'api-badge'}>API <strong>{apiStatus}</strong></span>
             <span>☀️ <strong>{weatherInfo?.temperature ? `${weatherInfo.temperature}°C` : weather.temp}</strong></span>
             <span>🌧️ <strong>{weatherInfo?.rainChance ? `${weatherInfo.rainChance}%` : weather.rain}</strong></span>
             <span>💧 <strong>{weatherInfo?.humidity ? `${weatherInfo.humidity}%` : weather.humidity}</strong></span>
           </div>
+          <button type="button" className="topbar-signout" onClick={signOut}>Sign out</button>
         </header>
 
         {active === 'Crop Advisor' ? (
@@ -806,8 +932,6 @@ function App() {
                       >
                         {labelText === 'Crop' || labelText === 'Affected crop' || labelText === 'Seed type' ? (
                           <><option>Cotton</option><option>Rice</option><option>Wheat</option><option>Maize</option><option>Soybean</option></>
-                        ) : labelText === 'Mandi city' ? (
-                          getMandiCities().map((city) => <option key={city}>{city}</option>)
                         ) : labelText === 'Crop stage' ? (
                           <><option>Vegetative</option><option>Flowering</option><option>Fruiting</option><option>Harvest ready</option></>
                         ) : labelText === 'Health condition' ? (
@@ -827,9 +951,9 @@ function App() {
                         min={labelText === 'Soil pH' ? '3' : labelText === 'Field size (acre)' ? '0.1' : ['Nitrogen (kg/acre)', 'Phosphorus (kg/acre)', 'Potassium (kg/acre)', 'Total investment (₹)'].includes(labelText) ? '0' : type === 'number' ? '0.1' : undefined}
                         max={labelText === 'Soil pH' ? '10' : undefined}
                         step={labelText === 'Soil pH' ? '0.1' : type === 'number' ? '0.1' : undefined}
-                        required={!['Crop name', 'Field notes'].includes(labelText)}
+                        required={!['Crop name', 'Field notes', 'Market (optional)'].includes(labelText)}
                         accept={type === 'file' ? 'image/*' : undefined}
-                        value={type === 'file' ? undefined : (moduleValues[labelText] || '')}
+                        value={type === 'file' ? undefined : (moduleValues[labelText] || selectDefaults[labelText] || '')}
                         onChange={updateModule}
                         placeholder={type === 'file' ? undefined : `Enter ${labelText.toLowerCase()}`}
                       />
@@ -884,7 +1008,7 @@ function App() {
                     <img src={scanImage} alt="Captured crop leaf preview" />
                     <div>
                       <strong>Image ready</strong>
-                      <span>{scanStatus === 'damaged' ? 'Possible damage detected' : scanStatus === 'healthy' ? 'Healthy appearance detected' : 'Ready for prototype screening'}</span>
+                      <span>{scanStatus ? `AI screening: ${scanStatus.replace('_', ' ')}` : 'Ready for AI visual screening'}</span>
                     </div>
                   </div>
                 )}
@@ -958,7 +1082,7 @@ function App() {
                   <div className="result-status">
                     <span>
                       {active === 'Crop Scan'
-                        ? 'PROTOTYPE SCREENING'
+                        ? 'GEMINI VISUAL SCREENING'
                         : active === 'Fertilizer'
                           ? 'SAMPLE ESTIMATE'
                           : active === 'Weather'
